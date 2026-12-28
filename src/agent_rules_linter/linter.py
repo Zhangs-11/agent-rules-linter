@@ -387,3 +387,109 @@ def _check_duplicate_paragraphs(
                 message=f"Duplicate paragraph (first seen at {location}).",
             )
         )
+
+
+def lint_paths(
+    paths: Sequence[Path],
+    config: LintConfig | None = None,
+) -> LintReport:
+    cfg = config or LintConfig()
+    files = discover_files(paths)
+    report = LintReport()
+    md = MarkdownIt("commonmark")
+    seen_paragraphs: dict[str, tuple[str, int]] = {}
+
+    for file_path in files:
+        file_label = file_path.as_posix()
+        report.files.append(file_label)
+        file_findings: list[Finding] = []
+
+        try:
+            raw_bytes = file_path.read_bytes()
+        except OSError as exc:
+            report.findings.append(
+                Finding(
+                    file=file_label,
+                    line=1,
+                    rule="file-read-error",
+                    severity="error",
+                    message=f"Unable to read file: {exc}",
+                )
+            )
+            continue
+
+        byte_size = len(raw_bytes)
+        if cfg.max_bytes > 0 and byte_size > cfg.max_bytes:
+            file_findings.append(
+                Finding(
+                    file=file_label,
+                    line=1,
+                    rule="file-too-large",
+                    severity="warning",
+                    message=(
+                        f"File size {byte_size} bytes exceeds limit of "
+                        f"{cfg.max_bytes} bytes."
+                    ),
+                )
+            )
+
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            file_findings.append(
+                Finding(
+                    file=file_label,
+                    line=1,
+                    rule="file-read-error",
+                    severity="error",
+                    message=f"File is not valid UTF-8: {exc}",
+                )
+            )
+            report.findings.extend(file_findings)
+            continue
+
+        line_count = len(text.splitlines())
+        if cfg.max_lines > 0 and line_count > cfg.max_lines:
+            file_findings.append(
+                Finding(
+                    file=file_label,
+                    line=1,
+                    rule="file-too-many-lines",
+                    severity="warning",
+                    message=(
+                        f"File has {line_count} lines, exceeding limit of "
+                        f"{cfg.max_lines} lines."
+                    ),
+                )
+            )
+
+        yaml_text, body, body_start_line, unclosed = _split_frontmatter(text)
+        if file_path.name == "SKILL.md":
+            _validate_skill_frontmatter(file_label, yaml_text, unclosed, file_findings)
+            if unclosed:
+                body = ""
+                body_start_line = 0
+        elif yaml_text is not None:
+            try:
+                parsed_meta = yaml.safe_load(yaml_text)
+            except yaml.YAMLError:
+                parsed_meta = None
+            if not isinstance(parsed_meta, dict):
+                body = text
+                body_start_line = 0
+
+        tokens = md.parse(body)
+        _check_links(file_path, file_label, tokens, body_start_line, file_findings)
+        _check_duplicate_paragraphs(
+            file_label,
+            tokens,
+            body_start_line,
+            cfg.min_duplicate_chars,
+            seen_paragraphs,
+            file_findings,
+        )
+
+        file_findings.sort(key=lambda item: (item.line, item.rule, item.message))
+        report.findings.extend(file_findings)
+
+    return report
