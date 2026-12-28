@@ -338,3 +338,52 @@ def _check_links(
                         message=f"Broken relative link target: {rel_path}",
                     )
                 )
+
+
+def _extract_inline_text(inline_token: Token) -> str:
+    if not inline_token.children:
+        return inline_token.content
+    parts: list[str] = []
+    for child in inline_token.children:
+        if child.type in ("text", "code_inline"):
+            parts.append(child.content)
+        elif child.type in ("softbreak", "hardbreak"):
+            parts.append(" ")
+        elif child.type == "image" and child.content:
+            parts.append(child.content)
+    return "".join(parts)
+
+
+def _check_duplicate_paragraphs(
+    file_label: str,
+    tokens: list[Token],
+    body_start_line: int,
+    min_chars: int,
+    seen_paragraphs: dict[str, tuple[str, int]],
+    findings: list[Finding],
+) -> None:
+    for idx, token in enumerate(tokens):
+        if token.type != "paragraph_open":
+            continue
+        if idx + 1 >= len(tokens) or tokens[idx + 1].type != "inline":
+            continue
+        raw_text = _extract_inline_text(tokens[idx + 1])
+        normalized = WHITESPACE_RE.sub(" ", raw_text).strip().casefold()
+        if len(normalized) < min_chars:
+            continue
+        line_no = body_start_line + (token.map[0] if token.map else 0) + 1
+        previous = seen_paragraphs.get(normalized)
+        if previous is None:
+            seen_paragraphs[normalized] = (file_label, line_no)
+            continue
+        prev_file, prev_line = previous
+        location = f"line {prev_line}" if prev_file == file_label else f"{prev_file}:{prev_line}"
+        findings.append(
+            Finding(
+                file=file_label,
+                line=line_no,
+                rule="duplicate-paragraph",
+                severity="warning",
+                message=f"Duplicate paragraph (first seen at {location}).",
+            )
+        )
