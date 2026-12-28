@@ -290,3 +290,51 @@ def _validate_skill_frontmatter(
                     message="Skill 'allowed-tools' must be a non-empty string or list of strings.",
                 )
             )
+
+
+def _check_links(
+    file_path: Path,
+    file_label: str,
+    tokens: list[Token],
+    body_start_line: int,
+    findings: list[Finding],
+) -> None:
+    base_dir = file_path.parent
+    for token in tokens:
+        if token.type != "inline" or not token.children:
+            continue
+        base_line = token.map[0] if token.map else 0
+        max_line = (
+            token.map[1] - 1
+            if token.map and token.map[1] > token.map[0]
+            else base_line
+        )
+        rel_line = 0
+        for child in token.children:
+            if child.type in ("softbreak", "hardbreak"):
+                rel_line += 1
+                continue
+            raw_target: str | int | float | None = None
+            if child.type == "link_open":
+                raw_target = child.attrGet("href")
+            elif child.type == "image":
+                raw_target = child.attrGet("src")
+            if not isinstance(raw_target, str) or not raw_target.strip():
+                continue
+            parsed = urlsplit(raw_target.strip())
+            if parsed.scheme or parsed.netloc:
+                continue
+            rel_path = unquote(parsed.path)
+            if not rel_path or rel_path.startswith("/"):
+                continue
+            if not (base_dir / rel_path).exists():
+                line_no = body_start_line + min(base_line + rel_line, max_line) + 1
+                findings.append(
+                    Finding(
+                        file=file_label,
+                        line=line_no,
+                        rule="broken-relative-link",
+                        severity="error",
+                        message=f"Broken relative link target: {rel_path}",
+                    )
+                )
