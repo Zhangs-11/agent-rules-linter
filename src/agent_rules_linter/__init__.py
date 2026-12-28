@@ -1,4 +1,4 @@
-"""Static linter for AGENTS.md, CLAUDE.md, and SKILL.md files."""
+# 公开接口与版本信息
 
 from .linter import (
     Finding,
