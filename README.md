@@ -1,5 +1,9 @@
 # agent-rules-linter
 
+[简体中文](README.md) | [English](README.en.md)
+
+[![CI](https://github.com/Zhangs-11/agent-rules-linter/actions/workflows/ci.yml/badge.svg)](https://github.com/Zhangs-11/agent-rules-linter/actions/workflows/ci.yml)
+
 面向 `AGENTS.md`、`CLAUDE.md` 与 `SKILL.md` 的 Python 静态检查命令行工具，基于 `markdown-it-py`（CommonMark AST）与 `PyYAML` 构建，适用于本地预检与 CI 门禁。
 
 ## 功能特性
