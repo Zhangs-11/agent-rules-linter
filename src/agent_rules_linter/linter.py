@@ -103,3 +103,190 @@ def discover_files(paths: Sequence[Path]) -> list[Path]:
                             seen.add(resolved)
                             found.append(candidate)
     return found
+
+
+def _split_frontmatter(text: str) -> tuple[str | None, str, int, bool]:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None, text, 0, False
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() in ("---", "..."):
+            return "\n".join(lines[1:idx]), "\n".join(lines[idx + 1 :]), idx + 1, False
+    return None, text, 0, True
+
+
+def _find_yaml_key_line(yaml_text: str, key: str) -> int:
+    pattern = re.compile(rf"^{re.escape(key)}\s*:")
+    for idx, line in enumerate(yaml_text.splitlines()):
+        if pattern.match(line):
+            return idx + 2
+    return 1
+
+
+def _validate_skill_frontmatter(
+    file_label: str,
+    yaml_text: str | None,
+    unclosed: bool,
+    findings: list[Finding],
+) -> None:
+    if unclosed:
+        findings.append(
+            Finding(
+                file=file_label,
+                line=1,
+                rule="skill-frontmatter-invalid",
+                severity="error",
+                message="Unclosed YAML frontmatter block in SKILL.md.",
+            )
+        )
+        return
+    if yaml_text is None:
+        findings.append(
+            Finding(
+                file=file_label,
+                line=1,
+                rule="skill-frontmatter-missing",
+                severity="error",
+                message="SKILL.md must start with YAML frontmatter delimited by '---'.",
+            )
+        )
+        return
+    try:
+        data = yaml.safe_load(yaml_text)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        line_no = (mark.line + 2) if mark is not None else 1
+        findings.append(
+            Finding(
+                file=file_label,
+                line=line_no,
+                rule="skill-frontmatter-invalid",
+                severity="error",
+                message=f"Invalid YAML frontmatter: {exc}",
+            )
+        )
+        return
+    if not isinstance(data, dict):
+        findings.append(
+            Finding(
+                file=file_label,
+                line=1,
+                rule="skill-frontmatter-invalid",
+                severity="error",
+                message="YAML frontmatter must be a mapping.",
+            )
+        )
+        return
+
+    name = data.get("name")
+    if not isinstance(name, str) or not name.strip():
+        findings.append(
+            Finding(
+                file=file_label,
+                line=_find_yaml_key_line(yaml_text, "name"),
+                rule="skill-metadata-invalid",
+                severity="error",
+                message="Skill metadata requires a non-empty string 'name'.",
+            )
+        )
+    elif len(name) > 64 or not SKILL_NAME_RE.match(name):
+        findings.append(
+            Finding(
+                file=file_label,
+                line=_find_yaml_key_line(yaml_text, "name"),
+                rule="skill-metadata-invalid",
+                severity="error",
+                message=(
+                    "Skill 'name' must be 1-64 chars of lowercase letters, "
+                    "digits, and single hyphens."
+                ),
+            )
+        )
+
+    description = data.get("description")
+    if not isinstance(description, str) or not description.strip():
+        findings.append(
+            Finding(
+                file=file_label,
+                line=_find_yaml_key_line(yaml_text, "description"),
+                rule="skill-metadata-invalid",
+                severity="error",
+                message="Skill metadata requires a non-empty string 'description'.",
+            )
+        )
+    elif len(description.strip()) > 1024:
+        findings.append(
+            Finding(
+                file=file_label,
+                line=_find_yaml_key_line(yaml_text, "description"),
+                rule="skill-metadata-warning",
+                severity="warning",
+                message="Skill 'description' exceeds 1024 characters.",
+            )
+        )
+
+    if "license" in data:
+        lic = data["license"]
+        if not isinstance(lic, str) or not lic.strip():
+            findings.append(
+                Finding(
+                    file=file_label,
+                    line=_find_yaml_key_line(yaml_text, "license"),
+                    rule="skill-metadata-invalid",
+                    severity="error",
+                    message="Skill 'license' must be a non-empty string when present.",
+                )
+            )
+
+    if "compatibility" in data:
+        compat = data["compatibility"]
+        if not isinstance(compat, str) or not compat.strip():
+            findings.append(
+                Finding(
+                    file=file_label,
+                    line=_find_yaml_key_line(yaml_text, "compatibility"),
+                    rule="skill-metadata-invalid",
+                    severity="error",
+                    message="Skill 'compatibility' must be a non-empty string when present.",
+                )
+            )
+        elif len(compat.strip()) > 500:
+            findings.append(
+                Finding(
+                    file=file_label,
+                    line=_find_yaml_key_line(yaml_text, "compatibility"),
+                    rule="skill-metadata-warning",
+                    severity="warning",
+                    message="Skill 'compatibility' exceeds 500 characters.",
+                )
+            )
+
+    if "metadata" in data:
+        meta = data["metadata"]
+        if not isinstance(meta, dict) or any(not isinstance(k, str) for k in meta):
+            findings.append(
+                Finding(
+                    file=file_label,
+                    line=_find_yaml_key_line(yaml_text, "metadata"),
+                    rule="skill-metadata-invalid",
+                    severity="error",
+                    message="Skill 'metadata' must be a mapping with string keys.",
+                )
+            )
+
+    if "allowed-tools" in data:
+        allowed = data["allowed-tools"]
+        valid_str = isinstance(allowed, str) and bool(allowed.strip())
+        valid_list = isinstance(allowed, list) and all(
+            isinstance(item, str) and bool(item.strip()) for item in allowed
+        )
+        if not (valid_str or valid_list):
+            findings.append(
+                Finding(
+                    file=file_label,
+                    line=_find_yaml_key_line(yaml_text, "allowed-tools"),
+                    rule="skill-metadata-invalid",
+                    severity="error",
+                    message="Skill 'allowed-tools' must be a non-empty string or list of strings.",
+                )
+            )
